@@ -94,7 +94,7 @@ nav button.on{color:var(--at)}
 <script>
 var K="shifts.v1",SK="settings.v2";
 var PK="pays.v1",CSH="cash.v1";
-var D={shifts:[],pays:[],cash:[],set:{wage:18.47,tipOut:6,rep:12,spw:4}};
+var D={shifts:[],pays:[],cash:[],set:{wage:18.47,tipOut:6,rep:12,spw:4,kp:0}};
 var tab="dash",edit=null,per="month",rf="all";
 
 function load(){
@@ -147,7 +147,7 @@ function bkRestore(){
   D.shifts=pend.shifts;
   if(pend.pays&&pend.pays.length)D.pays=pend.pays;
   if(pend.cash&&pend.cash.length)D.cash=pend.cash;
-  if(pend.set)["wage","tipOut","rep","spw"].forEach(function(k){if(typeof pend.set[k]==="number")D.set[k]=pend.set[k];});
+  if(pend.set)["wage","tipOut","rep","spw","kp"].forEach(function(k){if(typeof pend.set[k]==="number")D.set[k]=pend.set[k];});
   pend=null;save();
   try{localStorage.setItem(BK,JSON.stringify({t:Date.now(),sig:sig()}));}catch(e){}
   go("dash");msg("Backup restored.");
@@ -288,12 +288,29 @@ function $(n){return "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maxim
 function pct(n){return (n*100).toFixed(1)+"%";}
 // California daily overtime: 1.5x after 8 hrs, 2x after 12 hrs
 function wagePay(h){var w=D.set.wage;return w*(Math.min(h,8)+1.5*Math.max(0,Math.min(h,12)-8)+2*Math.max(0,h-12));}
+// California meal break penalty: a shift of 6+ hours without her 30-minute break pays one extra hour at her wage.
+// s.brk === true means she took the break; anything else (including older shifts) counts as no break.
+function mealPen(s){return s.hrs>=6&&s.brk!==true?D.set.wage:0;}
+function shPay(s){return wagePay(s.hrs)+mealPen(s);}
 // Roles: only Server tips out on card tips. Food Runner shifts are saved with no tips or cash.
 var ROLES={server:{n:"Server",c:"var(--rs)"},togo:{n:"To-Go",c:"var(--rt)"},runner:{n:"Food Runner",c:"var(--rr)"}},RK=["server","togo","runner"];
 function rl(s){return ROLES[s.role]?s.role:"server";}
 function rok(s){return rf==="all"||rl(s)===rf;}
 function tag(s){var r=ROLES[rl(s)];return "<span class=\"tag\" style=\"background:"+r.c+"\">"+r.n+"</span>";}
-function ccNet(s){return s.cc*(1-(rl(s)==="server"?D.set.tipOut:0)/100);}
+function ccNet(s){return rl(s)==="server"?s.cc*keepPct()/100:s.cc;}
+// Share of Server card tips she actually gets on her paycheck. Learned from paystubs whose period she logged fully
+// (logged hours + penalty hours within 10% of the stub's hours): stub card tips minus To-Go card tips, over Server card tips.
+// To-Go keeps 100%. Settings can override it (kp); before any stub qualifies it falls back to 100 - tip-out %.
+function keepInfo(){
+  var a=0,b=0,n=0;
+  D.pays.forEach(function(p){
+    var L=payLog(p),h=0,sr=0,tr=0;if(!L.length||!(p.hrs>0))return;
+    L.forEach(function(s){h+=s.hrs+(mealPen(s)?1:0);if(rl(s)==="server")sr+=s.cc;else if(rl(s)==="togo")tr+=s.cc;});
+    if(h<p.hrs*.9||sr<=0)return;a+=p.cc-tr;b+=sr;n++;
+  });
+  return{k:n?Math.max(30,Math.min(100,a/b*100)):null,n:n};
+}
+function keepPct(){if(D.set.kp>0)return D.set.kp;var i=keepInfo();return i.k!==null?i.k:100-D.set.tipOut;}
 
 /* ---------- 2026 tax model (single, no dependents) ---------- */
 var FED=[[12400,.10],[50400,.12],[105700,.22],[201775,.24],[256225,.32],[640600,.35],[Infinity,.37]];
@@ -309,17 +326,17 @@ function T(wg,cc,cr,cu){
 }
 // Rates come from her typical shift (last 40 logged), scaled to a full year
 function rates(){
-  var wg=wagePay(6),cc=120*(1-D.set.tipOut/100),ch=60,rc=100*D.set.rep/100,L=D.shifts.slice(-40),uc=Math.max(0,ch-rc);
-  if(L.length){wg=0;cc=0;ch=0;rc=0;uc=0;L.forEach(function(s){var q=(s.ck||0)*D.set.rep/100;wg+=wagePay(s.hrs);cc+=ccNet(s);ch+=s.cash;rc+=q;uc+=Math.max(0,s.cash-q);});wg/=L.length;cc/=L.length;ch/=L.length;rc/=L.length;uc/=L.length;}
+  var wg=wagePay(6),cc=120*keepPct()/100,ch=60,rc=100*D.set.rep/100,L=D.shifts.slice(-40),uc=Math.max(0,ch-rc);
+  if(L.length){wg=0;cc=0;ch=0;rc=0;uc=0;L.forEach(function(s){var q=(s.ck||0)*D.set.rep/100;wg+=shPay(s);cc+=ccNet(s);ch+=s.cash;rc+=q;uc+=Math.max(0,s.cash-q);});wg/=L.length;cc/=L.length;ch/=L.length;rc/=L.length;uc/=L.length;}
   var spw=D.set.spw;if(L.length>=4){var ds=L.map(function(s){return s.date;}).sort(),span=(new Date(ds[ds.length-1]+"T12:00:00")-new Date(ds[0]+"T12:00:00"))/864e5+1;spw=L.length/Math.max(1,Math.ceil(span/7));}
   var f=spw*52,A=T(wg*f,cc*f,rc*f,0),B=A;
   var pw=(wg+cc+rc)*f;
   return{spw:spw,pr:pw?B.tot/pw:0,cr:uc?(A.tot-B.tot)/(uc*f):.2,eff:A.tot/((wg+cc+ch)*f||1),ann:(wg+cc+ch)*f,A:A};
 }
 function calc(s,R){
-  var wp=wagePay(s.hrs),cn=ccNet(s),g=wp+cn+s.cash;
+  var wp=shPay(s),mp=mealPen(s),cn=ccNet(s),g=wp+cn+s.cash;
   var rp=(s.ck||0)*D.set.rep/100,tp=(wp+cn+rp)*R.pr,tc=0,tax=tp;
-  return{wp:wp,cn:cn,g:g,tax:tax,tc:tc,rp:rp,net:g-tax,hr:s.hrs?g/s.hrs:0,nh:s.hrs?(g-tax)/s.hrs:0};
+  return{wp:wp,mp:mp,cn:cn,g:g,tax:tax,tc:tc,rp:rp,net:g-tax,hr:s.hrs?g/s.hrs:0,nh:s.hrs?(g-tax)/s.hrs:0};
 }
 
 /* ---------- dates ---------- */
@@ -391,7 +408,7 @@ function payBars(){
   D.pays.forEach(function(p){var c=payCash(p);if(c&&typeof p.mc!=="number")est=true;m[p.s]=p.dep+c;});
   var by={};
   D.shifts.forEach(function(s){var a=new Date(PA+'T12:00:00');a.setDate(a.getDate()+Math.floor((dn(s.date)-dn(PA))/14)*14);var k=iso(a);(by[k]=by[k]||[]).push(s);});
-  Object.keys(by).forEach(function(k){if(k in m)return;var wg=0,cc=0,rp=0,ch=0;by[k].forEach(function(s){wg+=wagePay(s.hrs);cc+=ccNet(s);rp+=(s.ck||0)*D.set.rep/100;ch+=s.cash;});m[k]=chk(wg,cc,rp).dep+ch;});
+  Object.keys(by).forEach(function(k){if(k in m)return;var wg=0,cc=0,rp=0,ch=0;by[k].forEach(function(s){wg+=shPay(s);cc+=ccNet(s);rp+=(s.ck||0)*D.set.rep/100;ch+=s.cash;});m[k]=chk(wg,cc,rp).dep+ch;});
   var L=Object.keys(m).sort().slice(-26);
   if(L.length<2)return '';
   var mx=Math.max.apply(null,L.map(function(k){return m[k];}))||1,lm='';
@@ -405,7 +422,7 @@ function payHead(t){return '<div style="display:flex;justify-content:space-betwe
 // How much each role adds to this check's total take-home. Taxes are split by each role's share of taxable pay.
 function roleBar(L,A){
   if(!L.length)return '';
-  var o={};L.forEach(function(s){var k=rl(s),x=o[k]=o[k]||{w:0,c:0,r:0,h:0};x.w+=wagePay(s.hrs);x.c+=ccNet(s);x.r+=(s.ck||0)*D.set.rep/100;x.h+=s.cash;});
+  var o={};L.forEach(function(s){var k=rl(s),x=o[k]=o[k]||{w:0,c:0,r:0,h:0};x.w+=shPay(s);x.c+=ccNet(s);x.r+=(s.ck||0)*D.set.rep/100;x.h+=s.cash;});
   var ks=RK.filter(function(k){return o[k];}),v={},tot=0;
   ks.forEach(function(k){var x=o[k];v[k]=x.w+x.c+x.h-(A.tx?A.tax*(x.w+x.c+x.r)/A.tx:0);tot+=v[k];});
   var d=tot||1;
@@ -413,7 +430,8 @@ function roleBar(L,A){
 }
 function vPay(){
   var P=perRange(po),L=D.shifts.filter(function(s){return s.date>=P.s&&s.date<=P.e;}),wg=0,cc=0,rp=0,ch=0;
-  L.forEach(function(s){wg+=wagePay(s.hrs);cc+=ccNet(s);rp+=(s.ck||0)*D.set.rep/100;ch+=s.cash;});
+  var mpT=0,mpN=0;
+  L.forEach(function(s){wg+=shPay(s);cc+=ccNet(s);rp+=(s.ck||0)*D.set.rep/100;ch+=s.cash;if(mealPen(s)){mpT+=mealPen(s);mpN++;}});
   var A=chk(wg,cc,rp),pp=D.pays.filter(function(p){return p.s===P.s;})[0];
   function r(a,b,c){return '<div class="row '+(c||'')+'"><span>'+a+'</span><span>'+b+'</span></div>';}
   if(pp){
@@ -424,12 +442,12 @@ function vPay(){
   }
   var h=payHead('Paycheck estimate')+'<div class="seg"><button onclick="po--;render()">‹ Prev</button><button class="on">'+sd(P.s)+' – '+sd(P.e)+'</button><button onclick="po++;render()">Next ›</button></div>';
   h+='<div class="card hero"><small>Paycheck deposit · paid '+sd(P.p)+'</small><div class="big">'+$(A.dep)+'</div><small>With your cash tips ('+$(ch)+'): <b>'+$(A.dep+ch)+'</b> · '+L.length+' shift'+(L.length===1?'':'s')+' logged</small></div>';
-  h+='<div class="card">'+r('Hourly wages',$(wg))+r('Card tips (after tip-out)',$(cc))+r('Reported cash tips ('+D.set.rep+'% of checkout cash)',$(rp))+r('Gross taxable pay',$(A.tx),'t')+r('Federal income tax','−'+$(A.fit))+r('CA income tax','−'+$(A.sit))+r('Social Security, Medicare, SDI','−'+$(A.fica))+r('Reported cash tips (not paid on check)','−'+$(rp))+r('Paycheck deposit',$(A.dep),'t')+r('Cash tips you kept','+'+$(ch))+r('Total take-home',$(A.dep+ch),'t')+'</div>';
+  h+='<div class="card">'+r('Hourly wages',$(wg-mpT))+(mpN?r('Meal break penalties ('+mpN+' × 1 hr)',$(mpT)):'')+r('Card tips (you keep about '+Math.round(keepPct())+'%)',$(cc))+r('Reported cash tips ('+D.set.rep+'% of checkout cash)',$(rp))+r('Gross taxable pay',$(A.tx),'t')+r('Federal income tax','−'+$(A.fit))+r('CA income tax','−'+$(A.sit))+r('Social Security, Medicare, SDI','−'+$(A.fica))+r('Reported cash tips (not paid on check)','−'+$(rp))+r('Paycheck deposit',$(A.dep),'t')+r('Cash tips you kept','+'+$(ch))+r('Total take-home',$(A.dep+ch),'t')+'</div>';
   h+=roleBar(L,A);
   var M=D.shifts.slice(-40),k=Math.round(rates().spw*2);
   if(po===0&&M.length){
     var aw=0,ac=0,ar=0,ah=0,m=rem===null?Math.max(0,k-L.length):rem;
-    M.forEach(function(s){aw+=wagePay(s.hrs);ac+=ccNet(s);ar+=(s.ck||0)*D.set.rep/100;ah+=s.cash;});
+    M.forEach(function(s){aw+=shPay(s);ac+=ccNet(s);ar+=(s.ck||0)*D.set.rep/100;ah+=s.cash;});
     aw/=M.length;ac/=M.length;ar/=M.length;ah/=M.length;
     var B=chk(wg+m*aw,cc+m*ac,rp+m*ar);
     h+='<h2>Projected check</h2><div class="card"><div class="row"><span>More shifts you expect this period</span><span><button class="sec" style="width:auto;padding:6px 14px;margin:0 8px" onclick="rem='+Math.max(0,m-1)+';render()">−</button><b>'+m+'</b><button class="sec" style="width:auto;padding:6px 14px;margin:0 8px" onclick="rem='+(m+1)+';render()">+</button></span></div>'+r('Paycheck deposit',$(B.dep),'t')+r('With cash tips',$(B.dep+ch+m*ah),'t')+'<div class="note" style="margin-top:8px">Uses your average shift. The shift count starts at your typical pace ('+k+' per pay period); tap − or + to match your schedule. Estimates follow your paystub method and may be off by a few dollars.</div></div>';
@@ -441,7 +459,7 @@ function st(a,b){return "<div class=\"st\"><span>"+a+"</span><b>"+b+"</b></div>"
 function vAdd(){
   var s=edit?D.shifts.filter(function(x){return x.id===edit;})[0]:{date:iso(new Date()),hrs:"",cc:"",cash:"",role:"server"},ro=rl(s);
   function f(id,l,v){return "<label>"+l+"<input id=\""+id+"\" type=\"number\" step=\"any\" inputmode=\"decimal\" value=\""+v+"\" placeholder=\"0\"></label>";}
-  return "<h1>"+(edit?"Edit shift":"New shift")+"</h1><div class=\"card\"><label>Date<input id=\"f_d\" type=\"date\" value=\""+s.date+"\"></label><label>Role<select id=\"f_r\">"+RK.map(function(k){return "<option value=\""+k+"\""+(k===ro?" selected":"")+">"+ROLES[k].n+"</option>";}).join("")+"</select></label>"+hm(s.hrs)+"<div id=\"f_tips\""+(ro==="runner"?" style=\"display:none\"":"")+">"+f("f_c","Credit card tips ($)",s.cc)+f("f_x","Cash tips you actually took home ($)",s.cash)+f("f_k","Checkout summary “Cash” line ($)",s.ck||"")+"</div></div><div id=\"prev\" class=\"card\"></div><button class=\"pri\" onclick=\"saveShift()\">Save shift</button>"+(edit?"<button id=\"delb\" class=\"del\" onclick=\"delShift()\">Delete this shift</button>":"");
+  return "<h1>"+(edit?"Edit shift":"New shift")+"</h1><div class=\"card\"><label>Date<input id=\"f_d\" type=\"date\" value=\""+s.date+"\"></label><label>Role<select id=\"f_r\">"+RK.map(function(k){return "<option value=\""+k+"\""+(k===ro?" selected":"")+">"+ROLES[k].n+"</option>";}).join("")+"</select></label>"+hm(s.hrs)+"<label id=\"f_bw\" style=\"display:"+(s.hrs>=6?"flex":"none")+";align-items:center;gap:10px;font-size:16px;color:var(--tx)\"><input id=\"f_b\" type=\"checkbox\" style=\"width:24px;height:24px;margin:0;flex:none\""+(s.brk===true?" checked":"")+">I took my 30-minute meal break</label><div id=\"f_tips\""+(ro==="runner"?" style=\"display:none\"":"")+">"+f("f_c","Credit card tips ($)",s.cc)+f("f_x","Cash tips you actually took home ($)",s.cash)+f("f_k","Checkout summary “Cash” line ($)",s.ck||"")+"</div></div><div id=\"prev\" class=\"card\"></div><button class=\"pri\" onclick=\"saveShift()\">Save shift</button>"+(edit?"<button id=\"delb\" class=\"del\" onclick=\"delShift()\">Delete this shift</button>":"");
 }
 function hm(v){
   var t=v===""?null:Math.round(v*60),h=t===null?"":Math.floor(t/60),m=t===null?"":t%60;
@@ -449,16 +467,17 @@ function hm(v){
   return "<div style=\"display:flex;gap:10px\">"+b("f_h","Hours worked",h,24)+b("f_m","Minutes",m,59)+"</div>";
 }
 function hmt(v){var t=Math.round(v*60);return Math.floor(t/60)+"h "+t%60+"m";}
-function readF(){var ro=document.getElementById("f_r").value,t=ro!=="runner";return{date:document.getElementById("f_d").value,role:ro,hrs:(parseFloat(document.getElementById("f_h").value)||0)+(parseFloat(document.getElementById("f_m").value)||0)/60,cc:t&&parseFloat(document.getElementById("f_c").value)||0,cash:t&&parseFloat(document.getElementById("f_x").value)||0,ck:t&&parseFloat(document.getElementById("f_k").value)||0};}
+function readF(){var ro=document.getElementById("f_r").value,t=ro!=="runner";return{date:document.getElementById("f_d").value,role:ro,hrs:(parseFloat(document.getElementById("f_h").value)||0)+(parseFloat(document.getElementById("f_m").value)||0)/60,cc:t&&parseFloat(document.getElementById("f_c").value)||0,cash:t&&parseFloat(document.getElementById("f_x").value)||0,ck:t&&parseFloat(document.getElementById("f_k").value)||0,brk:document.getElementById("f_b").checked};}
 function prev(){
   var s=readF(),el=document.getElementById("prev");
+  document.getElementById("f_bw").style.display=s.hrs>=6?"flex":"none";
   if(!(s.hrs>0)){el.innerHTML="<span class=\"mu\">Enter your hours to see your take-home.</span>";return;}
   var c=calc(s,rates());
   function r(a,b,cl){return "<div class=\"row "+(cl||"")+"\"><span>"+a+"</span><span>"+b+"</span></div>";}
   var t=s.role!=="runner";
-  el.innerHTML=r("Hourly wages",$(c.wp))+(t?r("Card tips ("+(s.role==="server"?"after "+D.set.tipOut+"% tip-out":"no tip-out")+")",$(c.cn))+r("Cash tips",$(s.cash)):"")+r("Gross",$(c.g),"t")+r("Est. taxes","−"+$(c.tax))+r("Take-home",$(c.net),"t")+r("Gross hourly",$(c.hr)+"/hr")+r("Take-home hourly",$(c.nh)+"/hr")+(t?"<div class=\"note\" style=\"margin-top:8px\">"+$(c.rp)+" ("+D.set.rep+"% of checkout cash) is reported on your paystub and taxed there.</div>":"");
+  el.innerHTML=r("Hourly wages",$(c.wp-c.mp))+(c.mp?r("Meal break penalty (1 hr, no break)",$(c.mp)):"")+(t?r("Card tips ("+(s.role==="server"?"you keep about "+Math.round(keepPct())+"%":"no tip-out")+")",$(c.cn))+r("Cash tips",$(s.cash)):"")+r("Gross",$(c.g),"t")+r("Est. taxes","−"+$(c.tax))+r("Take-home",$(c.net),"t")+r("Gross hourly",$(c.hr)+"/hr")+r("Take-home hourly",$(c.nh)+"/hr")+(t?"<div class=\"note\" style=\"margin-top:8px\">"+$(c.rp)+" ("+D.set.rep+"% of checkout cash) is reported on your paystub and taxed there.</div>":"")+(s.role==="server"&&!(s.ck>0)?"<div class=\"note\" style=\"margin-top:8px;color:var(--y)\">Checkout “Cash” is $0. If your checkout slip shows a Cash amount, enter it so your paycheck estimate comes out right.</div>":"");
 }
-function bindAdd(){["f_d","f_h","f_m","f_c","f_x","f_k"].forEach(function(i){document.getElementById(i).addEventListener("input",prev);});document.getElementById("f_r").addEventListener("change",function(){document.getElementById("f_tips").style.display=this.value==="runner"?"none":"";prev();});prev();}
+function bindAdd(){["f_d","f_h","f_m","f_c","f_x","f_k"].forEach(function(i){document.getElementById(i).addEventListener("input",prev);});document.getElementById("f_b").addEventListener("change",prev);document.getElementById("f_r").addEventListener("change",function(){document.getElementById("f_tips").style.display=this.value==="runner"?"none":"";prev();});prev();}
 function saveShift(){
   var s=readF();
   if(!s.date||!(s.hrs>0)){msg("Please enter a date and hours worked.");return;}
@@ -497,7 +516,7 @@ function vHist(){
 function vSet(){
   var R=rates();
   function f(k,l){return "<label>"+l+"<input type=\"number\" step=\"any\" inputmode=\"decimal\" value=\""+D.set[k]+"\" onchange=\"setv('"+k+"',this.value)\"></label>";}
-  return "<h1>Settings</h1><div class=\"card\">"+f("wage","Hourly wage ($)")+f("tipOut","Card tip-out (%)")+f("rep","% of checkout “Cash” line reported on paystub")+f("spw","Typical shifts per week (used until you’ve logged a few)")+"</div>"+
+  return "<h1>Settings</h1><div class=\"card\">"+f("wage","Hourly wage ($)")+(function(){var i=keepInfo(),k=keepPct();return "<div class=\"row\" style=\"margin-bottom:6px\"><span>Server card tips you keep</span><b>"+Math.round(k)+"%</b></div><div class=\"note\" style=\"margin-bottom:10px\">"+(D.set.kp>0?"Set by you below. Clear the box to go back to learning it from your paystubs.":i.n?"Learned from "+i.n+" paystub"+(i.n===1?"":"s")+" where every shift was logged. It updates each time you add one.":"Using a "+D.set.tipOut+"% tip-out until you add a paystub for a pay period where you logged every shift.")+"</div><label>Set it yourself (%), or leave blank<input type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"Auto\" value=\""+(D.set.kp>0?D.set.kp:"")+"\" onchange=\"setv('kp',this.value)\"></label>";})()+f("rep","% of checkout “Cash” line reported on paystub")+f("spw","Typical shifts per week (used until you’ve logged a few)")+"</div>"+
   "<h2>Current tax estimates</h2><div class=\"card\"><div class=\"row\"><span>On paycheck (wages, card tips, reported cash)</span><b>"+(D.shifts.length?pct(R.pr):"–")+"</b></div><div class=\"row\"><span>Overall effective rate</span><b>"+(D.shifts.length?pct(R.eff):"–")+"</b></div><div class=\"row\"><span>Avg shifts per week (from your history)</span><b>"+(D.shifts.length>=4?R.spw.toFixed(1):"–")+"</b></div><div class=\"row\"><span>Projected yearly income</span><b>"+(D.shifts.length?$(R.ann):"Log a shift first")+"</b></div><div class=\"note\" style=\"margin-top:8px\">Rates update automatically from your last 40 shifts. Based on 2026 federal and California rules for a single filer with no dependents, including Social Security, Medicare and CA SDI. California daily overtime (over 8 hrs) is included. Taxes are estimated only on income reported through payroll: wages, card tips, and the reported share of the checkout “Cash” line. Cash tips she keeps beyond that are counted in take-home but not taxed here. The federal tips deduction (up to $25,000) is applied to reported tips. These are planning estimates, not tax advice, and won’t match paycheck withholding exactly.</div></div>"+
   "<h2>Automatic backup</h2><div class=\"card\"><div class=\"note\" id=\"sy_s\">"+syStatus()+"</div>"+
   (syInfo().url?"<button class=\"sec\" onclick=\"syPush()\">Save to the Google Sheet now</button><button class=\"sec\" onclick=\"syRestore()\">Restore from the Google Sheet</button>"+(syInfo().big?"<button class=\"sec\" onclick=\"syPush(true)\">Replace the Google Sheet with this phone’s shifts</button>":"")+"<button id=\"sy_o\" class=\"del\" onclick=\"syOff()\">Turn off automatic backup</button>":
